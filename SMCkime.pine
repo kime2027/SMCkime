@@ -1,0 +1,241 @@
+//@version=6
+indicator("SMCkime - 短线专用 SMC 智能指标", overlay=true, timeframe="", timeframe_gaps=true)
+
+// 【输入设置】
+// 启用多空过滤
+enableFilter = input.bool(true, "启用多空过滤", tooltip="开启后，只有符合过滤条件的信号才会显示")
+// 多空过滤模式
+filterMode = input.string("双确认", "多空过滤模式", options=["12EMA", "SMC", "双确认"], tooltip="选择过滤逻辑：12EMA基于12周期EMA，SMC基于高时间框架结构，双确认结合两者")
+// TP1 倍数
+tp1Multiplier = input.float(2.0, "TP1 倍数", minval=1.0, step=0.1, tooltip="止盈1的风险回报倍数，默认1:2")
+// TP2 倍数
+tp2Multiplier = input.float(3.0, "TP2 倍数", minval=1.0, step=0.1, tooltip="止盈2的风险回报倍数，默认1:3")
+// 止损 ATR 倍数
+slAtrMultiplier = input.float(1.0, "止损 ATR 倍数", minval=0.5, step=0.1, tooltip="止损基于ATR的倍数")
+// 显示 Dashboard
+showDashboard = input.bool(true, "显示 Dashboard", tooltip="在图表右上角显示市场阶段和过滤状态")
+// 显示订单块
+showOrderBlocks = input.bool(true, "显示订单块", tooltip="绘制订单块矩形")
+// 显示 FVG
+showFVG = input.bool(true, "显示 FVG", tooltip="绘制公平价值缺口")
+// 显示流动性扫单
+showLiquidity = input.bool(true, "显示流动性扫单", tooltip="高亮流动性扫单区")
+// 显示 BOS/CHOCH
+showBOSCHOCH = input.bool(true, "显示 BOS/CHOCH", tooltip="绘制结构突破和变化箭头")
+// 显示支撑阻力
+showSupportResistance = input.bool(true, "显示支撑阻力", tooltip="绘制水平支撑阻力线")
+// 显示信号
+showSignals = input.bool(true, "显示信号", tooltip="绘制入场信号和TP/SL线")
+
+// 【辅助函数和变量】
+// ATR 计算
+atrLength = input.int(14, "ATR 周期", minval=1)
+atr = ta.atr(atrLength)
+
+// EMA 计算
+ema12 = ta.ema(close, 12)
+ema200 = ta.ema(close, 200)
+
+// 高低点检测（简化版，用于内部结构）
+highPoint = ta.highest(high, 5)
+lowPoint = ta.lowest(low, 5)
+
+// 【SMC 结构识别】
+// 订单块识别（简化：基于价格突破后的回撤）
+bullOrderBlock = close > open and close[1] < open[1] and low < low[1]
+bearOrderBlock = close < open and close[1] > open[1] and high > high[1]
+
+// FVG 识别（公平价值缺口：价格跳空）
+fvgBull = low > high[1] and low[1] > high[2]
+fvgBear = high < low[1] and high[1] < low[2]
+
+// 流动性扫单（简化：高点/低点附近）
+liquiditySweep = high == highPoint or low == lowPoint
+
+// BOS/CHOCH（结构突破/变化：价格突破前高/低）
+bosBull = high > high[1] and high[1] == highPoint[1]
+bosBear = low < low[1] and low[1] == lowPoint[1]
+chochBull = low > low[1] and low[1] == lowPoint[1]
+chochBear = high < high[1] and high[1] == highPoint[1]
+
+// 内部结构连线（高低点连线）
+plot(highPoint, color=color.blue, title="内部高点")
+plot(lowPoint, color=color.red, title="内部低点")
+
+// 【支撑/压力位】
+// 最近支撑阻力（基于最近高低）
+support1 = ta.lowest(low, 20)
+resistance1 = ta.highest(high, 20)
+support2 = ta.lowest(low, 50)
+resistance2 = ta.highest(high, 50)
+
+// 绘制水平线
+if showSupportResistance
+    line.new(bar_index, support1, bar_index + 1, support1, color=color.green, style=line.style_solid, width=2)
+    label.new(bar_index, support1, "支撑 S1", color=color.green, style=label.style_label_down)
+    line.new(bar_index, resistance1, bar_index + 1, resistance1, color=color.red, style=line.style_solid, width=2)
+    label.new(bar_index, resistance1, "阻力 R1", color=color.red, style=label.style_label_up)
+    line.new(bar_index, support2, bar_index + 1, support2, color=color.blue, style=line.style_dashed, width=1)
+    label.new(bar_index, support2, "支撑 S2", color=color.blue, style=label.style_label_down)
+    line.new(bar_index, resistance2, bar_index + 1, resistance2, color=color.purple, style=line.style_dashed, width=1)
+    label.new(bar_index, resistance2, "阻力 R2", color=color.purple, style=label.style_label_up)
+
+// 【多空过滤逻辑】
+// 过滤状态
+emaFilterBull = ema12 > ema12[1] and close > ema12
+emaFilterBear = ema12 < ema12[1] and close < ema12
+smcFilterBull = bosBull or chochBull  // 简化：基于BOS/CHOCH
+smcFilterBear = bosBear or chochBear
+
+filterBull = false
+filterBear = false
+if filterMode == "12EMA"
+    filterBull := emaFilterBull
+    filterBear := emaFilterBear
+else if filterMode == "SMC"
+    filterBull := smcFilterBull
+    filterBear := smcFilterBear
+else  // 双确认
+    filterBull := emaFilterBull and smcFilterBull
+    filterBear := emaFilterBear and smcFilterBear
+
+filterStatus = filterBull ? "多头过滤 ✅" : filterBear ? "空头过滤 ❌" : "中性过滤"
+
+// 【市场阶段判断】
+// 阶段判断（简化：基于EMA交叉、成交量、FVG回填）
+emaCrossBull = ta.crossover(ema12, ema200)
+emaCrossBear = ta.crossunder(ema12, ema200)
+volumeSpike = volume > ta.sma(volume, 20) * 1.5
+fvgFilled = (fvgBull and close < low[1]) or (fvgBear and close > high[1])
+
+phase = ""
+if emaCrossBull and volumeSpike and not fvgFilled
+    phase := "多头初期"
+else if emaCrossBull and volumeSpike and fvgFilled
+    phase := "多头中期"
+else if emaCrossBull and not volumeSpike
+    phase := "多头后期"
+else if emaCrossBear and volumeSpike and not fvgFilled
+    phase := "空投初期"
+else if emaCrossBear and volumeSpike and fvgFilled
+    phase := "空投中期"
+else if emaCrossBear and not volumeSpike
+    phase := "空投后期"
+else
+    phase := "震荡"
+
+// 【信号系统】
+// 反转信号（基于订单块和FVG）
+bullReversal = bullOrderBlock and fvgBull and filterBull
+bearReversal = bearOrderBlock and fvgBear and filterBear
+
+// 12金K反转信号
+ema12CrossBull = ta.crossover(ema12, ema200) and bullReversal and filterBull
+ema12CrossBear = ta.crossunder(ema12, ema200) and bearReversal and filterBear
+
+// 绘制信号
+if showSignals
+    if bullReversal
+        plotshape(true, "看涨反转", shape.triangleup, location.belowbar, color.green, size=size.large)
+        label.new(bar_index, low, "看涨反转", color=color.green)
+    if bearReversal
+        plotshape(true, "看跌反转", shape.triangledown, location.abovebar, color.red, size=size.large)
+        label.new(bar_index, high, "看跌反转", color=color.red)
+    if ema12CrossBull
+        plotshape(true, "12金K反转", shape.labelup, location.belowbar, color.green, text="12金K反转")
+    if ema12CrossBear
+        plotshape(true, "12死K反转", shape.labeldown, location.abovebar, color.red, text="12死K反转")
+
+// 【自动标记入场 + 止盈止损】
+// 入场位置（信号出现时）
+entryPrice = na
+slPrice = na
+tp1Price = na
+tp2Price = na
+
+if bullReversal or ema12CrossBull
+    entryPrice := close
+    slPrice := entryPrice - atr * slAtrMultiplier
+    tp1Price := entryPrice + (entryPrice - slPrice) * tp1Multiplier
+    tp2Price := entryPrice + (entryPrice - slPrice) * tp2Multiplier
+    // 绘制
+    plotshape(true, "入场", shape.triangleup, location.belowbar, color.blue, size=size.large)
+    label.new(bar_index, entryPrice, "入场", color=color.blue)
+    line.new(bar_index, slPrice, bar_index + 10, slPrice, color=color.red, style=line.style_dashed, width=2)
+    label.new(bar_index + 5, slPrice, "止损 SL", color=color.red)
+    line.new(bar_index, tp1Price, bar_index + 10, tp1Price, color=color.green, style=line.style_dashed, width=2)
+    label.new(bar_index + 5, tp1Price, "止盈 TP1", color=color.green)
+    line.new(bar_index, tp2Price, bar_index + 10, tp2Price, color=color.green, style=line.style_dashed, width=2)
+    label.new(bar_index + 5, tp2Price, "止盈 TP2", color=color.green)
+
+if bearReversal or ema12CrossBear
+    entryPrice := close
+    slPrice := entryPrice + atr * slAtrMultiplier
+    tp1Price := entryPrice - (slPrice - entryPrice) * tp1Multiplier
+    tp2Price := entryPrice - (slPrice - entryPrice) * tp2Multiplier
+    // 绘制
+    plotshape(true, "入场", shape.triangledown, location.abovebar, color.blue, size=size.large)
+    label.new(bar_index, entryPrice, "入场", color=color.blue)
+    line.new(bar_index, slPrice, bar_index + 10, slPrice, color=color.red, style=line.style_dashed, width=2)
+    label.new(bar_index + 5, slPrice, "止损 SL", color=color.red)
+    line.new(bar_index, tp1Price, bar_index + 10, tp1Price, color=color.green, style=line.style_dashed, width=2)
+    label.new(bar_index + 5, tp1Price, "止盈 TP1", color=color.green)
+    line.new(bar_index, tp2Price, bar_index + 10, tp2Price, color=color.green, style=line.style_dashed, width=2)
+    label.new(bar_index + 5, tp2Price, "止盈 TP2", color=color.green)
+
+// 【绘制 SMC 元素】
+// 订单块
+if showOrderBlocks
+    if bullOrderBlock
+        box.new(left=bar_index-1, top=high, right=bar_index, bottom=low, bgcolor=color.new(color.green, 90), border_color=color.green)
+        label.new(bar_index, (high+low)/2, "看涨订单块", color=color.green)
+    if bearOrderBlock
+        box.new(left=bar_index-1, top=high, right=bar_index, bottom=low, bgcolor=color.new(color.red, 90), border_color=color.red)
+        label.new(bar_index, (high+low)/2, "看跌订单块", color=color.red)
+
+// FVG
+if showFVG
+    if fvgBull
+        fill(plot(high[1], color=color.green, transp=80), plot(low, color=color.green, transp=80), color=color.new(color.green, 90), title="FVG")
+        label.new(bar_index, (high[1]+low)/2, "FVG", color=color.green)
+    if fvgBear
+        fill(plot(low[1], color=color.red, transp=80), plot(high, color=color.red, transp=80), color=color.new(color.red, 90), title="FVG")
+        label.new(bar_index, (low[1]+high)/2, "FVG", color=color.red)
+
+// 流动性扫单
+if showLiquidity
+    if liquiditySweep
+        bgcolor(liquiditySweep ? color.new(color.yellow, 70) : na, title="流动性扫单")
+        label.new(bar_index, high, "流动性扫单", color=color.yellow)
+
+// BOS/CHOCH
+if showBOSCHOCH
+    if bosBull
+        plotshape(true, "BOS", shape.arrowup, location.belowbar, color.green, size=size.small)
+        label.new(bar_index, low, "BOS", color=color.green)
+    if bosBear
+        plotshape(true, "BOS", shape.arrowdown, location.abovebar, color.red, size=size.small)
+        label.new(bar_index, high, "BOS", color=color.red)
+    if chochBull
+        plotshape(true, "CHOCH", shape.arrowup, location.belowbar, color.blue, size=size.small)
+        label.new(bar_index, low, "CHOCH", color=color.blue)
+    if chochBear
+        plotshape(true, "CHOCH", shape.arrowdown, location.abovebar, color.purple, size=size.small)
+        label.new(bar_index, high, "CHOCH", color=color.purple)
+
+// 【Dashboard】
+// 右上角表格显示
+if showDashboard
+    tableId = table.new(position.top_right, 1, 4, bgcolor=color.new(color.black, 90), border_color=color.white)
+    table.cell(tableId, 0, 0, "当前阶段: " + phase, text_color=color.white)
+    table.cell(tableId, 0, 1, "过滤状态: " + filterStatus, text_color=filterBull ? color.green : filterBear ? color.red : color.gray)
+    table.cell(tableId, 0, 2, "趋势强度: " + (ema12 > ema200 ? "强多" : ema12 < ema200 ? "强空" : "震荡"), text_color=color.white)
+    table.cell(tableId, 0, 3, "建议仓位: " + (filterBull or filterBear ? "中等" : "观望"), text_color=color.white)
+
+// 【警报】
+// 入场信号警报
+alertcondition(bullReversal or ema12CrossBull, "看涨入场信号", "看涨入场信号触发")
+alertcondition(bearReversal or ema12CrossBear, "看跌入场信号", "看跌入场信号触发")
+// TP/SL 警报（简化：基于价格触及）
+alertcondition(close >= tp1Price and not na(tp1Price), "TP1 触及", "止盈1已触及")
+alertcondition(close <= slPrice and not na(slPrice), "SL 触及", "止损已触及")
